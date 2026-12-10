@@ -15,27 +15,23 @@ export async function POST(request: Request) {
       );
     }
 
-    const db = getDb();
-    const user = db
-      .prepare("SELECT * FROM users WHERE LOWER(username) = ?")
-      .get(username) as
-      | {
-          id: number;
-          username: string;
-          display_name: string;
-          password_hash: string;
-          role: string;
-        }
-      | undefined;
+    const db = await getDb();
+    const user = await db.first<{
+      id: number;
+      username: string;
+      display_name: string;
+      password_hash: string;
+      role: string;
+    }>("SELECT * FROM users WHERE LOWER(username) = ?", [username]);
 
-    if (!user || !verifyPassword(password, user.password_hash)) {
+    if (!user || !(await verifyPassword(password, user.password_hash))) {
       return NextResponse.json(
         { error: "Username atau password salah." },
         { status: 401 }
       );
     }
 
-    const token = signSession({
+    const token = await signSession({
       userId: user.id,
       username: user.username,
       displayName: user.display_name,
@@ -43,7 +39,7 @@ export async function POST(request: Request) {
     });
     await setSessionCookie(token);
 
-    logAudit({
+    await logAudit({
       username: user.username,
       displayName: user.display_name,
       action: "LOGIN",

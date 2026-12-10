@@ -9,10 +9,9 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const limit = Math.min(200, Math.max(10, Number(searchParams.get("limit") || 100)));
 
-  const db = getDb();
-  const logs = db
-    .prepare("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?")
-    .all(limit);
-
+  const db = await getDb();
+  const logs = await db.all("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", [
+    limit,
+  ]);
   return NextResponse.json({ logs });
 }

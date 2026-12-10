@@ -16,30 +16,28 @@ function csvEscape(val: unknown): string {
 }
 
 function toCSV(headers: string[], rows: unknown[][]): string {
-  const lines = [
+  return [
     headers.map(csvEscape).join(","),
     ...rows.map((r) => r.map(csvEscape).join(",")),
-  ];
-  return lines.join("\r\n");
+  ].join("\r\n");
 }
 
 export async function GET(request: Request) {
   const { error } = await requireAuth();
   if (error) return error;
 
-  const { searchParams } = new URL(request.url);
-  const type = searchParams.get("type") || "subscriptions";
-  const db = getDb();
+  const type = new URL(request.url).searchParams.get("type") || "subscriptions";
+  const db = await getDb();
 
   let csv = "";
-  let filename = `er-store-${type}.csv`;
 
   if (type === "subscriptions" || type === "subscriptions-archive") {
     const isArchive = type === "subscriptions-archive" ? 1 : 0;
     const rows = (
-      db
-        .prepare("SELECT * FROM subscriptions WHERE is_archive = ? ORDER BY id ASC")
-        .all(isArchive) as Record<string, unknown>[]
+      await db.all(
+        "SELECT * FROM subscriptions WHERE is_archive = ? ORDER BY id ASC",
+        [isArchive]
+      )
     ).map(enrichSubscription);
     csv = toCSV(
       [
@@ -74,7 +72,7 @@ export async function GET(request: Request) {
       ])
     );
   } else if (type === "host-accounts") {
-    const hosts = getHostAccountsWithSlots();
+    const hosts = await getHostAccountsWithSlots();
     csv = toCSV(
       [
         "Accounts (@gmail.com)",
@@ -112,9 +110,7 @@ export async function GET(request: Request) {
       ])
     );
   } else if (type === "expenses") {
-    const rows = db
-      .prepare("SELECT * FROM expenses ORDER BY id ASC")
-      .all() as Record<string, unknown>[];
+    const rows = await db.all("SELECT * FROM expenses ORDER BY id ASC");
     csv = toCSV(
       [
         "No.",
@@ -142,7 +138,7 @@ export async function GET(request: Request) {
       ])
     );
   } else if (type === "cashflow") {
-    const cf = getCashflowWithComputed();
+    const cf = await getCashflowWithComputed();
     csv = toCSV(
       ["No.", "Date", "Description", "Inflow", "Outflow", "Running Balance", "Comments"],
       cf.entries.map((c, i) => [
@@ -159,8 +155,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Tipe export tidak dikenal." }, { status: 400 });
   }
 
-  filename = `er-store-${type}-${new Date().toISOString().slice(0, 10)}.csv`;
-
+  const filename = `er-store-${type}-${new Date().toISOString().slice(0, 10)}.csv`;
   return new NextResponse(csv, {
     status: 200,
     headers: {
