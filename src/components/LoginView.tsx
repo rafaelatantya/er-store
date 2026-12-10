@@ -5,10 +5,11 @@ import { Lock, LogIn, ShieldCheck, User } from "lucide-react";
 import type { AdminUser } from "@/lib/types";
 
 interface LoginViewProps {
+  notice?: string;
   onSuccess: (user: AdminUser) => void;
 }
 
-export default function LoginView({ onSuccess }: LoginViewProps) {
+export default function LoginView({ notice, onSuccess }: LoginViewProps) {
   const [username, setUsername] = useState("rico");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -64,6 +65,12 @@ export default function LoginView({ onSuccess }: LoginViewProps) {
             </p>
           </div>
         </div>
+
+        {notice && (
+          <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-medium">
+            {notice}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

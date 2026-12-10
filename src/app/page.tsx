@@ -1,35 +1,29 @@
-"use client";
-
-import React, { useEffect, useState } from "react";
+import React from "react";
+import { getSession } from "@/lib/auth";
+import { getDb } from "@/lib/db";
 import type { AdminUser } from "@/lib/types";
-import LoginView from "@/components/LoginView";
-import AppShell from "@/components/AppShell";
+import AuthGate from "@/components/AuthGate";
 
-export default function HomePage() {
-  const [user, setUser] = useState<AdminUser | null>(null);
-  const [checking, setChecking] = useState(true);
+export const dynamic = "force-dynamic";
 
-  useEffect(() => {
-    fetch("/api/auth/me")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.user) setUser(data.user);
-      })
-      .catch(() => {})
-      .finally(() => setChecking(false));
-  }, []);
+/**
+ * Server-side session check on page entry:
+ * Prevents unauthenticated UI flash and verifies the admin still exists in DB.
+ */
+export default async function HomePage() {
+  const session = await getSession();
+  let initialUser: AdminUser | null = null;
 
-  if (checking) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-xs text-slate-400">
-        Memuat ER Studio System...
-      </div>
+  if (session) {
+    const db = await getDb();
+    const row = await db.first<AdminUser>(
+      "SELECT id, username, display_name, role, created_at FROM users WHERE id = ?",
+      [session.userId]
     );
+    if (row) {
+      initialUser = row;
+    }
   }
 
-  if (!user) {
-    return <LoginView onSuccess={(u) => setUser(u)} />;
-  }
-
-  return <AppShell user={user} onLogout={() => setUser(null)} />;
+  return <AuthGate initialUser={initialUser} />;
 }

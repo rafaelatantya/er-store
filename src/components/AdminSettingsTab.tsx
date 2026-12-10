@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Activity, KeyRound, ShieldCheck, UserCheck } from "lucide-react";
 import { useStore } from "@/context/StoreContext";
-import { createIdempotencyKey, mutateApi } from "@/lib/api-client";
+import { createIdempotencyKey, mutateApi, notifyUnauthorized } from "@/lib/api-client";
 import type { AdminUser } from "@/lib/types";
 
 export default function AdminSettingsTab({
@@ -21,7 +21,11 @@ export default function AdminSettingsTab({
   const [error, setError] = useState("");
 
   const loadUsers = useCallback(async () => {
-    const res = await fetch("/api/auth/users");
+    const res = await fetch("/api/auth/users", { cache: "no-store" });
+    if (res.status === 401) {
+      notifyUnauthorized();
+      return;
+    }
     if (res.ok) {
       const json = await res.json();
       setUsers(json.users || []);

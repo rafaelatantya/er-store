@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { notifyUnauthorized } from "@/lib/api-client";
 import type {
   AuditLogEntry,
   CashflowEntry,
@@ -57,7 +58,7 @@ const StoreContext = createContext<StoreContextValue>({
 /**
  * Single source of truth for all ER Store data.
  * Fetches `/api/bootstrap` once on mount (1 HTTP request = 1 D1 batch),
- * eliminating redundant server calls when switching tabs or filtering.
+ * and immediately triggers global logout if the session expires (401).
  */
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [data, setData] = useState<BootstrapData>(EMPTY_DATA);
@@ -70,6 +71,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const res = await fetch("/api/bootstrap", { cache: "no-store" });
+      if (res.status === 401) {
+        notifyUnauthorized();
+        return;
+      }
       if (res.ok) {
         const payload = (await res.json()) as BootstrapData;
         setData(payload);

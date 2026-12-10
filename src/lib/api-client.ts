@@ -1,7 +1,15 @@
 /**
- * Centralized API mutation client with automatic Idempotency-Key generation.
- * Prevents duplicate writes on double-clicks or flaky mobile connections.
+ * Centralized API mutation client with automatic Idempotency-Key generation
+ * and global 401 session-expiry detection.
  */
+
+export const UNAUTHORIZED_EVENT = "er-store:unauthorized";
+
+export function notifyUnauthorized(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+  }
+}
 
 export function createIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -29,6 +37,10 @@ export async function mutateApi<T = Record<string, unknown>>(
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
+
+  if (res.status === 401) {
+    notifyUnauthorized();
+  }
 
   const data = (await res.json().catch(() => ({}))) as T;
   return {
