@@ -251,16 +251,14 @@ async function getLocalSqliteClient(): Promise<DbClient> {
   return client;
 }
 
-async function resolveCloudflareD1(): Promise<D1DatabaseLike | null> {
-  try {
-    const mod = await import("@opennextjs/cloudflare");
-    const ctx = await mod.getCloudflareContext({ async: true });
-    const env = ctx?.env as { DB?: D1DatabaseLike } | undefined;
-    if (env?.DB) return env.DB;
-  } catch {
-    // Not running inside Cloudflare Workers runtime; use local SQLite fallback.
-  }
-  return null;
+function resolveCloudflareD1(): D1DatabaseLike | null {
+  const cfCtx = (
+    globalThis as unknown as Record<
+      symbol,
+      { env?: { DB?: D1DatabaseLike } } | undefined
+    >
+  )[Symbol.for("__cloudflare-context__")];
+  return cfCtx?.env?.DB ?? null;
 }
 
 async function ensureInitialized(db: DbClient): Promise<void> {
@@ -411,7 +409,7 @@ async function ensureInitialized(db: DbClient): Promise<void> {
 }
 
 export async function getDb(): Promise<DbClient> {
-  const d1 = await resolveCloudflareD1();
+  const d1 = resolveCloudflareD1();
   const db = d1 ? wrapD1(d1) : await getLocalSqliteClient();
 
   if (!globalThis.__erStoreInitialized) {

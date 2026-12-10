@@ -1,23 +1,13 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Calendar } from "lucide-react";
+import { useStore } from "@/context/StoreContext";
 import { formatIDR } from "@/lib/format";
-import type { Subscription } from "@/lib/types";
 
 const MONTHS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "Mei",
-  "Jun",
-  "Jul",
-  "Agu",
-  "Sep",
-  "Okt",
-  "Nov",
-  "Des",
+  "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+  "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
 ];
 
 function getBarPosition(startDate: string, endDate: string, year: number) {
@@ -28,34 +18,24 @@ function getBarPosition(startDate: string, endDate: string, year: number) {
 
   const s = new Date(startDate + "T00:00:00").getTime();
   const e = new Date(endDate + "T23:59:59").getTime();
-  if (Number.isNaN(s) || Number.isNaN(e)) return null;
-  if (e < yearStart || s > yearEnd) return null;
+  if (Number.isNaN(s) || Number.isNaN(e) || e < yearStart || s > yearEnd) return null;
 
-  const clampedStart = Math.max(s, yearStart);
-  const clampedEnd = Math.min(e, yearEnd);
-  const leftPct = ((clampedStart - yearStart) / totalYearMs) * 100;
-  const widthPct = Math.max(1.2, ((clampedEnd - clampedStart) / totalYearMs) * 100);
-
+  const leftPct = ((Math.max(s, yearStart) - yearStart) / totalYearMs) * 100;
+  const widthPct = Math.max(
+    1.2,
+    ((Math.min(e, yearEnd) - Math.max(s, yearStart)) / totalYearMs) * 100
+  );
   return { leftPct, widthPct };
 }
 
-export default function TrackerTab({ refreshKey }: { refreshKey: number }) {
-  const [items, setItems] = useState<Subscription[]>([]);
+export default function TrackerTab() {
+  const { data, loading } = useStore();
   const [year, setYear] = useState(2026);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    setLoading(true);
-    fetch("/api/subscriptions")
-      .then((r) => r.json())
-      .then((d) => setItems(d.items || []))
-      .finally(() => setLoading(false));
-  }, [refreshKey]);
+  const items = data.subscriptions;
 
   const totalRevenue = items.reduce((s, i) => s + i.total_price_paid, 0);
   const splitEach = Math.round(totalRevenue / 2);
 
-  // Today marker position inside selected year
   const now = new Date();
   const todayPos =
     now.getFullYear() === year
@@ -67,7 +47,6 @@ export default function TrackerTab({ refreshKey }: { refreshKey: number }) {
 
   return (
     <div className="space-y-4">
-      {/* Header summary matching Tracker Google One 365 Hari */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center justify-between">
           <div>
@@ -113,11 +92,9 @@ export default function TrackerTab({ refreshKey }: { refreshKey: number }) {
         </div>
       </div>
 
-      {/* 365-Day Timeline Grid */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <div className="min-w-[960px]">
-            {/* Header Row */}
             <div className="grid grid-cols-[220px_140px_90px_1fr] bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
               <div className="py-3 px-3 border-r border-slate-200">User Email</div>
               <div className="py-3 px-3 border-r border-slate-200">Email Slot</div>
@@ -134,7 +111,6 @@ export default function TrackerTab({ refreshKey }: { refreshKey: number }) {
               </div>
             </div>
 
-            {/* Body Rows */}
             <div className="divide-y divide-slate-100">
               {loading ? (
                 <div className="py-10 text-center text-xs text-slate-400">

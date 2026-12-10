@@ -14,6 +14,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+import { StoreProvider, useStore } from "@/context/StoreContext";
 import type { AdminUser } from "@/lib/types";
 import OverviewTab from "./OverviewTab";
 import SubscriptionsTab from "./SubscriptionsTab";
@@ -33,15 +34,15 @@ const NAV_ITEMS = [
   { id: "settings", label: "Admin & Audit Log", icon: Shield },
 ];
 
-export default function AppShell({
+function ShellInner({
   user,
   onLogout,
 }: {
   user: AdminUser;
   onLogout: () => void;
 }) {
+  const { refreshing, refresh } = useStore();
   const [activeTab, setActiveTab] = useState("overview");
-  const [refreshKey, setRefreshKey] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const currentNav = NAV_ITEMS.find((n) => n.id === activeTab) || NAV_ITEMS[0];
@@ -51,13 +52,8 @@ export default function AppShell({
     onLogout();
   }
 
-  function triggerRefresh() {
-    setRefreshKey((k) => k + 1);
-  }
-
   return (
     <div className="min-h-screen flex bg-slate-50">
-      {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col w-60 bg-white border-r border-slate-200 shrink-0 sticky top-0 h-screen">
         <div className="px-5 py-5 border-b border-slate-100 flex items-center gap-3">
           <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center font-bold text-sm">
@@ -120,7 +116,6 @@ export default function AppShell({
         </div>
       </aside>
 
-      {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
@@ -171,7 +166,6 @@ export default function AppShell({
         </div>
       )}
 
-      {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         <header className="sticky top-0 z-20 bg-white/90 backdrop-blur border-b border-slate-200 px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -186,39 +180,42 @@ export default function AppShell({
             </h2>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={triggerRefresh}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-600 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Refresh</span>
-            </button>
-          </div>
+          <button
+            onClick={() => refresh()}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-600 disabled:opacity-60 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            <span className="hidden sm:inline">
+              {refreshing ? "Syncing..." : "Sync Data"}
+            </span>
+          </button>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto">
-          {activeTab === "overview" && (
-            <OverviewTab refreshKey={refreshKey} onNavigate={setActiveTab} />
-          )}
-          {activeTab === "subscriptions" && (
-            <SubscriptionsTab refreshKey={refreshKey} onMutate={triggerRefresh} />
-          )}
-          {activeTab === "hosts" && (
-            <HostAccountsTab refreshKey={refreshKey} onMutate={triggerRefresh} />
-          )}
-          {activeTab === "expenses" && (
-            <ExpensesTab refreshKey={refreshKey} onMutate={triggerRefresh} />
-          )}
-          {activeTab === "cashflow" && (
-            <CashflowTab refreshKey={refreshKey} onMutate={triggerRefresh} />
-          )}
-          {activeTab === "tracker" && <TrackerTab refreshKey={refreshKey} />}
-          {activeTab === "settings" && (
-            <AdminSettingsTab currentUser={user} refreshKey={refreshKey} />
-          )}
+          {activeTab === "overview" && <OverviewTab onNavigate={setActiveTab} />}
+          {activeTab === "subscriptions" && <SubscriptionsTab />}
+          {activeTab === "hosts" && <HostAccountsTab />}
+          {activeTab === "expenses" && <ExpensesTab />}
+          {activeTab === "cashflow" && <CashflowTab />}
+          {activeTab === "tracker" && <TrackerTab />}
+          {activeTab === "settings" && <AdminSettingsTab currentUser={user} />}
         </main>
       </div>
     </div>
+  );
+}
+
+export default function AppShell({
+  user,
+  onLogout,
+}: {
+  user: AdminUser;
+  onLogout: () => void;
+}) {
+  return (
+    <StoreProvider>
+      <ShellInner user={user} onLogout={onLogout} />
+    </StoreProvider>
   );
 }

@@ -2,48 +2,41 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { Activity, KeyRound, ShieldCheck, UserCheck } from "lucide-react";
-import type { AdminUser, AuditLogEntry } from "@/lib/types";
+import { useStore } from "@/context/StoreContext";
+import { createIdempotencyKey, mutateApi } from "@/lib/api-client";
+import type { AdminUser } from "@/lib/types";
 
 export default function AdminSettingsTab({
   currentUser,
-  refreshKey,
 }: {
   currentUser: AdminUser;
-  refreshKey: number;
 }) {
+  const { data, loading, refresh } = useStore();
   const [users, setUsers] = useState<AdminUser[]>([]);
-  const [logs, setLogs] = useState<AuditLogEntry[]>([]);
-  const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [displayName, setDisplayName] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [idempotencyKey, setIdempotencyKey] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [uRes, lRes] = await Promise.all([
-        fetch("/api/auth/users"),
-        fetch("/api/audit-logs?limit=150"),
-      ]);
-      const uData = await uRes.json();
-      const lData = await lRes.json();
-      setUsers(uData.users || []);
-      setLogs(lData.logs || []);
-    } finally {
-      setLoading(false);
+  const loadUsers = useCallback(async () => {
+    const res = await fetch("/api/auth/users");
+    if (res.ok) {
+      const json = await res.json();
+      setUsers(json.users || []);
     }
   }, []);
 
   useEffect(() => {
-    loadData();
-  }, [loadData, refreshKey]);
+    loadUsers();
+  }, [loadUsers]);
 
   function startEdit(u: AdminUser) {
     setEditingId(u.id);
     setDisplayName(u.display_name);
     setNewPassword("");
+    setIdempotencyKey(createIdempotencyKey());
     setMessage("");
     setError("");
   }
@@ -53,29 +46,30 @@ export default function AdminSettingsTab({
     if (!editingId) return;
     setError("");
     setMessage("");
-    const res = await fetch("/api/auth/users", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const res = await mutateApi<{ error?: string }>(
+      "/api/auth/users",
+      "PUT",
+      {
         id: editingId,
         display_name: displayName,
         new_password: newPassword || undefined,
-      }),
-    });
-    const data = await res.json();
+      },
+      idempotencyKey
+    );
     if (!res.ok) {
-      setError(data.error || "Gagal menyimpan.");
+      setError(res.data.error || "Gagal menyimpan.");
     } else {
       setMessage("Profil / password admin berhasil diperbarui.");
       setEditingId(null);
       setNewPassword("");
-      await loadData();
+      await Promise.all([loadUsers(), refresh()]);
     }
   }
 
+  const logs = data.recentLogs;
+
   return (
     <div className="space-y-6">
-      {/* 2 Admin Accounts Section */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -140,7 +134,10 @@ export default function AdminSettingsTab({
                 </div>
 
                 {isEditing && (
-                  <form onSubmit={saveUser} className="mt-4 pt-4 border-t border-slate-200 space-y-3 text-xs">
+                  <form
+                    onSubmit={saveUser}
+                    className="mt-4 pt-4 border-t border-slate-200 space-y-3 text-xs"
+                  >
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
                         Nama Tampilan
@@ -188,7 +185,6 @@ export default function AdminSettingsTab({
         </div>
       </div>
 
-      {/* Audit Log Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -199,7 +195,7 @@ export default function AdminSettingsTab({
           </div>
           <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
             <UserCheck className="w-3.5 h-3.5" />
-            Setiap input/edit/hapus tercatat otomatis
+            Dilindungi Idempotency-Key &amp; dicatat otomatis
           </span>
         </div>
 

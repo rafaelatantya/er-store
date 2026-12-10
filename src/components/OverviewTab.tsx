@@ -1,85 +1,78 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useMemo } from "react";
 import {
+  Activity,
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
   Clock,
   Layers,
   Users,
-  Wallet,
   UserX,
-  Activity,
+  Wallet,
 } from "lucide-react";
+import { useStore } from "@/context/StoreContext";
+import { REVENUE_CUTOFF_DATE } from "@/lib/domain";
 import { formatIDR } from "@/lib/format";
-import type { AuditLogEntry, HostAccount, Subscription } from "@/lib/types";
-
-interface DashboardData {
-  cashflow: {
-    currentBalance: number;
-    totalInflow: number;
-    totalOutflow: number;
-  };
-  subscriptions: {
-    totalCount: number;
-    activeCount: number;
-    inactiveCount: number;
-    inactiveStillInFamilyCount: number;
-    totalCurrentRevenue: number;
-    revenueSinceCutoff: number;
-    expiringSoon: Subscription[];
-    inactiveStillInFamily: Subscription[];
-  };
-  expenses: {
-    totalExpenses: number;
-    unpaidExpenses: number;
-    count: number;
-  };
-  dividends: {
-    evan: number;
-    rico: number;
-    total: number;
-  };
-  capacity: {
-    totalHosts: number;
-    sellableHostsCount: number;
-    totalMaxSlots: number;
-    totalOccupiedSlots: number;
-    totalRemainingSlots: number;
-    remainingCapacityPct: number;
-    hosts: HostAccount[];
-  };
-  recentLogs: AuditLogEntry[];
-}
 
 export default function OverviewTab({
-  refreshKey,
   onNavigate,
 }: {
-  refreshKey: number;
   onNavigate: (tab: string) => void;
 }) {
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { data, loading } = useStore();
 
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    fetch("/api/dashboard")
-      .then((r) => r.json())
-      .then((d) => {
-        if (active) setData(d);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
+  const metrics = useMemo(() => {
+    const subs = data.subscriptions;
+    const activeSubs = subs.filter((s) => s.computed_status === "ACTIVE");
+    const inactiveStillInFamily = subs.filter(
+      (s) => s.computed_status === "INACTIVE" && s.still_in_family
+    );
+    const expiringSoon = activeSubs
+      .filter((s) => (s.days_left ?? 0) <= 30)
+      .sort((a, b) => (a.days_left ?? 0) - (b.days_left ?? 0));
+
+    const revenueSinceCutoff = subs
+      .filter((s) => s.start_date >= REVENUE_CUTOFF_DATE)
+      .reduce((sum, s) => sum + s.total_price_paid, 0);
+
+    let dividendEvan = 0;
+    let dividendRico = 0;
+    for (const entry of data.cashflow.entries) {
+      const desc = entry.description.toLowerCase();
+      if (desc.includes("dividen")) {
+        if (desc.includes("evan")) dividendEvan += entry.outflow;
+        if (desc.includes("rico")) dividendRico += entry.outflow;
+      }
+    }
+
+    const sellableHosts = data.hostAccounts.filter((h) => h.max_slot > 0);
+    const totalMaxSlots = sellableHosts.reduce((s, h) => s + h.max_slot, 0);
+    const totalOccupiedSlots = sellableHosts.reduce(
+      (s, h) => s + (h.live_slots_occupied ?? 0),
+      0
+    );
+    const totalRemainingSlots = Math.max(0, totalMaxSlots - totalOccupiedSlots);
+
+    return {
+      activeCount: activeSubs.length,
+      totalCount: subs.length,
+      revenueSinceCutoff,
+      inactiveStillInFamily,
+      expiringSoon,
+      dividendEvan,
+      dividendRico,
+      dividendTotal: dividendEvan + dividendRico,
+      sellableHosts,
+      totalMaxSlots,
+      totalOccupiedSlots,
+      totalRemainingSlots,
+      remainingPct: totalMaxSlots > 0 ? totalRemainingSlots / totalMaxSlots : 0,
     };
-  }, [refreshKey]);
+  }, [data]);
 
-  if (loading || !data) {
+  if (loading) {
     return (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 animate-pulse">
         {[1, 2, 3, 4].map((i) => (
@@ -130,16 +123,16 @@ export default function OverviewTab({
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-bold text-slate-900 tabular-nums">
-              {data.subscriptions.activeCount}
+              {metrics.activeCount}
             </span>
             <span className="text-xs text-slate-500">
-              / {data.subscriptions.totalCount} total tercatat
+              / {metrics.totalCount} total tercatat
             </span>
           </div>
           <div className="mt-2 text-[11px] text-slate-600 tabular-nums">
             Omzet (sejak 19 Okt):{" "}
             <span className="font-semibold text-emerald-700">
-              {formatIDR(data.subscriptions.revenueSinceCutoff)}
+              {formatIDR(metrics.revenueSinceCutoff)}
             </span>
           </div>
         </div>
@@ -154,11 +147,10 @@ export default function OverviewTab({
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-bold text-slate-900 tabular-nums">
-              {data.capacity.totalOccupiedSlots} / {data.capacity.totalMaxSlots}
+              {metrics.totalOccupiedSlots} / {metrics.totalMaxSlots}
             </span>
             <span className="text-xs font-medium text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
-              Sisa {data.capacity.totalRemainingSlots} slot (
-              {Math.round(data.capacity.remainingCapacityPct * 100)}%)
+              Sisa {metrics.totalRemainingSlots} slot ({Math.round(metrics.remainingPct * 100)}%)
             </span>
           </div>
           <div className="mt-2.5 w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
@@ -166,11 +158,8 @@ export default function OverviewTab({
               className="h-full bg-slate-900 rounded-full"
               style={{
                 width: `${
-                  data.capacity.totalMaxSlots > 0
-                    ? Math.min(
-                        100,
-                        (data.capacity.totalOccupiedSlots / data.capacity.totalMaxSlots) * 100
-                      )
+                  metrics.totalMaxSlots > 0
+                    ? Math.min(100, (metrics.totalOccupiedSlots / metrics.totalMaxSlots) * 100)
                     : 0
                 }%`,
               }}
@@ -187,24 +176,27 @@ export default function OverviewTab({
             <Wallet className="w-4 h-4 text-slate-400" />
           </div>
           <div className="mt-2 text-2xl font-bold text-slate-900 tabular-nums">
-            {formatIDR(data.dividends.total)}
+            {formatIDR(metrics.dividendTotal)}
           </div>
           <div className="mt-2 flex items-center gap-3 text-[11px] text-slate-600 tabular-nums">
-            <span>Evan: <strong className="text-slate-800">{formatIDR(data.dividends.evan)}</strong></span>
-            <span>Rico: <strong className="text-slate-800">{formatIDR(data.dividends.rico)}</strong></span>
+            <span>
+              Evan: <strong className="text-slate-800">{formatIDR(metrics.dividendEvan)}</strong>
+            </span>
+            <span>
+              Rico: <strong className="text-slate-800">{formatIDR(metrics.dividendRico)}</strong>
+            </span>
           </div>
         </div>
       </div>
 
       {/* Actionable Alerts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Inactive but Still in Family */}
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <UserX className="w-4 h-4 text-rose-600" />
               <h2 className="text-sm font-semibold text-slate-900">
-                Expired tapi Masih di Family ({data.subscriptions.inactiveStillInFamilyCount})
+                Expired tapi Masih di Family ({metrics.inactiveStillInFamily.length})
               </h2>
             </div>
             <button
@@ -215,12 +207,12 @@ export default function OverviewTab({
             </button>
           </div>
           <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
-            {data.subscriptions.inactiveStillInFamily.length === 0 ? (
+            {metrics.inactiveStillInFamily.length === 0 ? (
               <p className="p-5 text-xs text-slate-400 text-center">
                 Semua user expired sudah dikeluarkan dari family.
               </p>
             ) : (
-              data.subscriptions.inactiveStillInFamily.map((s) => (
+              metrics.inactiveStillInFamily.map((s) => (
                 <div
                   key={s.id}
                   className="px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-slate-50"
@@ -232,24 +224,21 @@ export default function OverviewTab({
                       {s.account_type}
                     </p>
                   </div>
-                  <div className="text-right shrink-0">
-                    <span className="inline-block px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-semibold text-[11px]">
-                      Habis {s.end_date}
-                    </span>
-                  </div>
+                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-semibold text-[11px]">
+                    Habis {s.end_date}
+                  </span>
                 </div>
               ))
             )}
           </div>
         </div>
 
-        {/* Expiring Soon <= 30 days */}
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-amber-600" />
               <h2 className="text-sm font-semibold text-slate-900">
-                Hampir Habis (≤ 30 Hari) ({data.subscriptions.expiringSoon.length})
+                Hampir Habis (≤ 30 Hari) ({metrics.expiringSoon.length})
               </h2>
             </div>
             <button
@@ -260,12 +249,12 @@ export default function OverviewTab({
             </button>
           </div>
           <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
-            {data.subscriptions.expiringSoon.length === 0 ? (
+            {metrics.expiringSoon.length === 0 ? (
               <p className="p-5 text-xs text-slate-400 text-center">
                 Tidak ada langganan yang habis dalam 30 hari ke depan.
               </p>
             ) : (
-              data.subscriptions.expiringSoon.map((s) => (
+              metrics.expiringSoon.map((s) => (
                 <div
                   key={s.id}
                   className="px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-slate-50"
@@ -277,12 +266,10 @@ export default function OverviewTab({
                       {s.phone_no || "-"}
                     </p>
                   </div>
-                  <div className="text-right shrink-0">
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-semibold text-[11px] tabular-nums">
-                      <AlertTriangle className="w-3 h-3" />
-                      {s.days_left} hari ({s.end_date})
-                    </span>
-                  </div>
+                  <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-semibold text-[11px] tabular-nums">
+                    <AlertTriangle className="w-3 h-3" />
+                    {s.days_left} hari ({s.end_date})
+                  </span>
                 </div>
               ))
             )}
@@ -305,15 +292,12 @@ export default function OverviewTab({
             </button>
           </div>
           <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {data.capacity.hosts.map((h) => {
+            {metrics.sellableHosts.map((h) => {
               const occ = h.live_slots_occupied ?? 0;
               const pct = h.max_slot > 0 ? Math.min(100, (occ / h.max_slot) * 100) : 0;
               const isFull = occ >= h.max_slot;
               return (
-                <div
-                  key={h.id}
-                  className="p-3 rounded-lg border border-slate-100 bg-slate-50/60"
-                >
+                <div key={h.id} className="p-3 rounded-lg border border-slate-100 bg-slate-50/60">
                   <div className="flex items-center justify-between text-xs mb-1.5">
                     <span className="font-mono font-medium text-slate-800 truncate pr-2">
                       {h.account_email.replace("@gmail.com", "")}
@@ -359,12 +343,10 @@ export default function OverviewTab({
                 Belum ada aktivitas tercatat.
               </p>
             ) : (
-              data.recentLogs.map((log) => (
+              data.recentLogs.slice(0, 12).map((log) => (
                 <div key={log.id} className="px-4 py-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-800">
-                      {log.display_name}
-                    </span>
+                    <span className="font-semibold text-slate-800">{log.display_name}</span>
                     <span className="text-[10px] text-slate-400 font-mono">
                       {log.created_at.slice(0, 16)}
                     </span>

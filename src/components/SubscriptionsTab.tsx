@@ -1,23 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import {
-  Download,
-  Edit2,
-  Plus,
-  Search,
-  Trash2,
-  X,
-  CalendarPlus,
-  Tag,
-} from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { CalendarPlus, Download, Edit2, Plus, Search, Tag, Trash2, X } from "lucide-react";
+import { useStore } from "@/context/StoreContext";
+import { createIdempotencyKey, mutateApi } from "@/lib/api-client";
+import { REVENUE_CUTOFF_DATE } from "@/lib/domain";
 import { addMonthsToDate, formatIDR, todayISO } from "@/lib/format";
-import type { HostAccount, PriceListItem, Subscription } from "@/lib/types";
-
-interface SubscriptionsTabProps {
-  refreshKey: number;
-  onMutate: () => void;
-}
+import type { PriceListItem, Subscription } from "@/lib/types";
+import Modal from "./ui/Modal";
 
 const EMPTY_FORM = {
   id: 0,
@@ -35,14 +25,8 @@ const EMPTY_FORM = {
   valid_note: "",
 };
 
-export default function SubscriptionsTab({
-  refreshKey,
-  onMutate,
-}: SubscriptionsTabProps) {
-  const [items, setItems] = useState<Subscription[]>([]);
-  const [hosts, setHosts] = useState<HostAccount[]>([]);
-  const [priceList, setPriceList] = useState<PriceListItem[]>([]);
-  const [loading, setLoading] = useState(true);
+export default function SubscriptionsTab() {
+  const { data, loading, refresh } = useStore();
   const [isArchiveView, setIsArchiveView] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -52,41 +36,32 @@ export default function SubscriptionsTab({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [idempotencyKey, setIdempotencyKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (isArchiveView) params.set("archive", "1");
-      if (search.trim()) params.set("search", search.trim());
-      if (statusFilter !== "ALL") params.set("status", statusFilter);
-      if (typeFilter !== "ALL") params.set("type", typeFilter);
-      if (slotFilter) params.set("slot", slotFilter);
-
-      const [subRes, hostRes, priceRes] = await Promise.all([
-        fetch(`/api/subscriptions?${params.toString()}`),
-        fetch("/api/host-accounts"),
-        fetch("/api/price-list"),
-      ]);
-      const subData = await subRes.json();
-      const hostData = await hostRes.json();
-      const priceData = await priceRes.json();
-      setItems(subData.items || []);
-      setHosts(hostData.items || []);
-      setPriceList(priceData.items || []);
-    } finally {
-      setLoading(false);
-    }
-  }, [isArchiveView, search, statusFilter, typeFilter, slotFilter]);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData, refreshKey]);
+  // 100% client-side instant filtering -> 0 server requests on typing or filter changes!
+  const filtered = useMemo(() => {
+    const source = isArchiveView ? data.archiveSubscriptions : data.subscriptions;
+    const q = search.trim().toLowerCase();
+    return source.filter((s) => {
+      if (q) {
+        const hit =
+          s.user_email.toLowerCase().includes(q) ||
+          s.email_slot.toLowerCase().includes(q) ||
+          s.phone_no.toLowerCase().includes(q) ||
+          s.comments.toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      if (statusFilter !== "ALL" && s.computed_status !== statusFilter) return false;
+      if (typeFilter !== "ALL" && s.account_type.toLowerCase() !== typeFilter) return false;
+      if (slotFilter && s.email_slot.toLowerCase() !== slotFilter.toLowerCase()) return false;
+      return true;
+    });
+  }, [data.subscriptions, data.archiveSubscriptions, isArchiveView, search, statusFilter, typeFilter, slotFilter]);
 
   function lookupPrice(accountType: string, months: number): number | null {
-    const found = priceList.find(
+    const found = data.priceList.find(
       (p) =>
         p.account_type.toLowerCase() === accountType.toLowerCase() &&
         p.duration_months === months
@@ -96,14 +71,14 @@ export default function SubscriptionsTab({
 
   function openAdd() {
     const start = todayISO();
-    const defaultPrice = lookupPrice("Sharing", 1) ?? 15000;
     setForm({
       ...EMPTY_FORM,
       start_date: start,
       end_date: addMonthsToDate(start, 1),
-      total_price_paid: defaultPrice,
+      total_price_paid: lookupPrice("Sharing", 1) ?? 15000,
       is_archive: isArchiveView,
     });
+    setIdempotencyKey(createIdempotencyKey());
     setError("");
     setModalOpen(true);
   }
@@ -124,28 +99,29 @@ export default function SubscriptionsTab({
       is_archive: item.is_archive,
       valid_note: item.valid_note || "",
     });
+    setIdempotencyKey(createIdempotencyKey());
     setError("");
     setModalOpen(true);
   }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    if (saving) return;
     setSaving(true);
     setError("");
     try {
       const method = form.id ? "PUT" : "POST";
-      const res = await fetch("/api/subscriptions", {
+      const res = await mutateApi<{ error?: string }>(
+        "/api/subscriptions",
         method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
-      });
-      const data = await res.json();
+        form,
+        idempotencyKey
+      );
       if (!res.ok) {
-        setError(data.error || "Gagal menyimpan data.");
+        setError(res.data.error || "Gagal menyimpan data.");
       } else {
         setModalOpen(false);
-        await loadData();
-        onMutate();
+        await refresh();
       }
     } finally {
       setSaving(false);
@@ -153,77 +129,54 @@ export default function SubscriptionsTab({
   }
 
   async function toggleStillInFamily(item: Subscription) {
-    await fetch("/api/subscriptions", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id: item.id,
-        still_in_family: !item.still_in_family,
-      }),
+    await mutateApi("/api/subscriptions", "PUT", {
+      id: item.id,
+      still_in_family: !item.still_in_family,
     });
-    await loadData();
-    onMutate();
+    await refresh();
   }
 
   async function quickExtend(item: Subscription, addMonths: number) {
     const extraPrice = lookupPrice(item.account_type, addMonths) ?? 0;
     const baseDate = item.end_date || todayISO();
-    const newEnd = addMonthsToDate(baseDate, addMonths);
-    const newDuration = item.duration_months + addMonths;
-    const newTotal = item.total_price_paid + extraPrice;
-    const newComments = item.comments
-      ? `${item.comments} | extend +${addMonths} bln`
-      : `extend +${addMonths} bln`;
-
-    await fetch("/api/subscriptions", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id: item.id,
-        duration_months: newDuration,
-        end_date: newEnd,
-        total_price_paid: newTotal,
-        still_in_family: true,
-        comments: newComments,
-      }),
+    await mutateApi("/api/subscriptions", "PUT", {
+      id: item.id,
+      duration_months: item.duration_months + addMonths,
+      end_date: addMonthsToDate(baseDate, addMonths),
+      total_price_paid: item.total_price_paid + extraPrice,
+      still_in_family: true,
+      comments: item.comments
+        ? `${item.comments} | extend +${addMonths} bln`
+        : `extend +${addMonths} bln`,
     });
-    await loadData();
-    onMutate();
+    await refresh();
   }
 
   async function handleDelete(item: Subscription) {
     if (!confirm(`Hapus data langganan ${item.user_email}?`)) return;
-    await fetch(`/api/subscriptions?id=${item.id}`, { method: "DELETE" });
-    await loadData();
-    onMutate();
+    await mutateApi(`/api/subscriptions?id=${item.id}`, "DELETE");
+    await refresh();
   }
 
   async function updatePrice(item: PriceListItem, newPrice: number) {
-    await fetch("/api/price-list", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: item.id, price: newPrice }),
-    });
-    await loadData();
+    await mutateApi("/api/price-list", "PUT", { id: item.id, price: newPrice });
+    await refresh();
   }
 
-  const totalRevenue = items.reduce((s, i) => s + i.total_price_paid, 0);
-  const revenueSinceCutoff = items
-    .filter((i) => i.start_date >= "2026-10-19")
+  const totalRevenue = filtered.reduce((s, i) => s + i.total_price_paid, 0);
+  const revenueSinceCutoff = filtered
+    .filter((i) => i.start_date >= REVENUE_CUTOFF_DATE)
     .reduce((s, i) => s + i.total_price_paid, 0);
 
   return (
     <div className="space-y-4">
-      {/* Header & Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <div className="inline-flex bg-white border border-slate-200 rounded-lg p-0.5">
             <button
               onClick={() => setIsArchiveView(false)}
               className={`px-3 py-1.5 text-xs font-semibold rounded-md transition cursor-pointer ${
-                !isArchiveView
-                  ? "bg-slate-900 text-white"
-                  : "text-slate-600 hover:text-slate-900"
+                !isArchiveView ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
               }`}
             >
               Data Aktif / Current
@@ -231,9 +184,7 @@ export default function SubscriptionsTab({
             <button
               onClick={() => setIsArchiveView(true)}
               className={`px-3 py-1.5 text-xs font-semibold rounded-md transition cursor-pointer ${
-                isArchiveView
-                  ? "bg-slate-900 text-white"
-                  : "text-slate-600 hover:text-slate-900"
+                isArchiveView ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
               }`}
             >
               Arsip (Sheet Lama)
@@ -250,9 +201,7 @@ export default function SubscriptionsTab({
 
         <div className="flex items-center gap-2">
           <a
-            href={`/api/export?type=${
-              isArchiveView ? "subscriptions-archive" : "subscriptions"
-            }`}
+            href={`/api/export?type=${isArchiveView ? "subscriptions-archive" : "subscriptions"}`}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-700"
           >
             <Download className="w-3.5 h-3.5" />
@@ -268,7 +217,6 @@ export default function SubscriptionsTab({
         </div>
       </div>
 
-      {/* Price List Collapsible Panel */}
       {showPricePanel && (
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="flex items-center justify-between mb-3">
@@ -287,7 +235,7 @@ export default function SubscriptionsTab({
               <div key={type} className="bg-slate-50 rounded-lg p-3 border border-slate-100">
                 <p className="text-xs font-bold text-slate-900 mb-2">Akun {type}</p>
                 <div className="grid grid-cols-2 gap-2">
-                  {priceList
+                  {data.priceList
                     .filter((p) => p.account_type === type)
                     .map((p) => (
                       <div
@@ -313,7 +261,6 @@ export default function SubscriptionsTab({
         </div>
       )}
 
-      {/* Filter Bar + Summary Pills */}
       <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -352,7 +299,7 @@ export default function SubscriptionsTab({
           className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 max-w-[190px]"
         >
           <option value="">Semua Host Slot</option>
-          {hosts.map((h) => (
+          {data.hostAccounts.map((h) => (
             <option key={h.id} value={h.account_email}>
               {h.account_email}
             </option>
@@ -361,11 +308,10 @@ export default function SubscriptionsTab({
 
         <div className="ml-auto flex items-center gap-3 text-xs tabular-nums">
           <span className="text-slate-500">
-            Total Baris: <strong className="text-slate-900">{items.length}</strong>
+            Baris: <strong className="text-slate-900">{filtered.length}</strong>
           </span>
           <span className="text-slate-500">
-            Total Paid:{" "}
-            <strong className="text-emerald-700">{formatIDR(totalRevenue)}</strong>
+            Total Paid: <strong className="text-emerald-700">{formatIDR(totalRevenue)}</strong>
           </span>
           {!isArchiveView && (
             <span className="hidden xl:inline text-slate-500">
@@ -376,7 +322,6 @@ export default function SubscriptionsTab({
         </div>
       </div>
 
-      {/* Full Columns Data Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
@@ -405,26 +350,22 @@ export default function SubscriptionsTab({
                     Memuat data langganan...
                   </td>
                 </tr>
-              ) : items.length === 0 ? (
+              ) : filtered.length === 0 ? (
                 <tr>
                   <td colSpan={14} className="py-10 text-center text-slate-400">
                     Tidak ada data yang cocok.
                   </td>
                 </tr>
               ) : (
-                items.map((item, idx) => {
+                filtered.map((item, idx) => {
                   const isActive = item.computed_status === "ACTIVE";
                   const needsKick = !isActive && item.still_in_family;
                   return (
                     <tr
                       key={item.id}
-                      className={`hover:bg-slate-50/80 transition ${
-                        needsKick ? "bg-rose-50/40" : ""
-                      }`}
+                      className={`hover:bg-slate-50/80 transition ${needsKick ? "bg-rose-50/40" : ""}`}
                     >
-                      <td className="py-2.5 px-3 text-slate-400 tabular-nums">
-                        {idx + 1}
-                      </td>
+                      <td className="py-2.5 px-3 text-slate-400 tabular-nums">{idx + 1}</td>
                       <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 whitespace-nowrap">
                         {item.email_slot || (
                           <span className="text-amber-600 italic">Belum diisi</span>
@@ -485,9 +426,7 @@ export default function SubscriptionsTab({
                       <td className="py-2.5 px-3 text-center whitespace-nowrap">
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide ${
-                            isActive
-                              ? "bg-emerald-100 text-emerald-800"
-                              : "bg-slate-200 text-slate-600"
+                            isActive ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"
                           }`}
                         >
                           {item.computed_status}
@@ -535,224 +474,196 @@ export default function SubscriptionsTab({
         </div>
       </div>
 
-      {/* Add / Edit Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white">
-              <h3 className="text-base font-bold text-slate-900">
-                {form.id ? "Edit Data Sewa Akun" : "Tambah Sewa Akun Baru"}
-              </h3>
-              <button
-                onClick={() => setModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+      <Modal
+        open={modalOpen}
+        title={form.id ? "Edit Data Sewa Akun" : "Tambah Sewa Akun Baru"}
+        maxWidth="xl"
+        onClose={() => setModalOpen(false)}
+      >
+        <form onSubmit={handleSave} className="p-6 space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">User Email *</label>
+              <input
+                type="email"
+                required
+                value={form.user_email}
+                onChange={(e) => setForm({ ...form, user_email: e.target.value })}
+                placeholder="pembeli@gmail.com"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+              />
             </div>
-
-            <form onSubmit={handleSave} className="p-6 space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    User Email *
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={form.user_email}
-                    onChange={(e) => setForm({ ...form, user_email: e.target.value })}
-                    placeholder="pembeli@gmail.com"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Phone No. (WhatsApp)
-                  </label>
-                  <input
-                    type="text"
-                    value={form.phone_no}
-                    onChange={(e) => setForm({ ...form, phone_no: e.target.value })}
-                    placeholder="62 812-xxxx-xxxx"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Email Slot (Host Account)
-                  </label>
-                  <select
-                    value={form.email_slot}
-                    onChange={(e) => setForm({ ...form, email_slot: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-slate-900"
-                  >
-                    <option value="">-- Belum di-assign --</option>
-                    {hosts.map((h) => (
-                      <option key={h.id} value={h.account_email}>
-                        {h.account_email} ({h.live_slots_occupied}/{h.max_slot} slot)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Account Type
-                  </label>
-                  <select
-                    value={form.account_type}
-                    onChange={(e) => {
-                      const nextType = e.target.value;
-                      const suggested = lookupPrice(nextType, form.duration_months);
-                      setForm({
-                        ...form,
-                        account_type: nextType,
-                        total_price_paid:
-                          !form.id && suggested !== null
-                            ? suggested
-                            : form.total_price_paid,
-                      });
-                    }}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-slate-900"
-                  >
-                    <option value="Sharing">Sharing (1 slot)</option>
-                    <option value="Personal">Personal (5 slot)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Duration (Months)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={form.duration_months}
-                    onChange={(e) => {
-                      const m = Math.max(1, Number(e.target.value) || 1);
-                      const suggested = lookupPrice(form.account_type, m);
-                      setForm({
-                        ...form,
-                        duration_months: m,
-                        end_date: form.start_date
-                          ? addMonthsToDate(form.start_date, m)
-                          : form.end_date,
-                        total_price_paid:
-                          !form.id && suggested !== null
-                            ? suggested
-                            : form.total_price_paid,
-                      });
-                    }}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Start Date
-                  </label>
-                  <input
-                    type="date"
-                    value={form.start_date}
-                    onChange={(e) => {
-                      const s = e.target.value;
-                      setForm({
-                        ...form,
-                        start_date: s,
-                        end_date: addMonthsToDate(s, form.duration_months),
-                      });
-                    }}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    End Date
-                  </label>
-                  <input
-                    type="date"
-                    value={form.end_date}
-                    onChange={(e) => setForm({ ...form, end_date: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Total Price Paid (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={form.total_price_paid}
-                    onChange={(e) =>
-                      setForm({ ...form, total_price_paid: Number(e.target.value) || 0 })
-                    }
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono focus:outline-none focus:border-slate-900"
-                  />
-                </div>
-                <div className="pt-4">
-                  <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={form.still_in_family}
-                      onChange={(e) =>
-                        setForm({ ...form, still_in_family: e.target.checked })
-                      }
-                      className="w-4 h-4 rounded border-slate-300 text-slate-900"
-                    />
-                    <span className="font-semibold text-slate-800">
-                      Still in Family? (Terhitung di Slot)
-                    </span>
-                  </label>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Comments
-                </label>
-                <textarea
-                  rows={2}
-                  value={form.comments}
-                  onChange={(e) => setForm({ ...form, comments: e.target.value })}
-                  placeholder="Catatan tambahan (misal: extend 3 bulan, OUT tanggal sekian, dll)"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
-                />
-              </div>
-
-              {error && (
-                <div className="p-2.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200">
-                  {error}
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 font-medium cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold disabled:opacity-50 cursor-pointer"
-                >
-                  {saving ? "Menyimpan..." : "Simpan Data"}
-                </button>
-              </div>
-            </form>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Phone No. (WhatsApp)
+              </label>
+              <input
+                type="text"
+                value={form.phone_no}
+                onChange={(e) => setForm({ ...form, phone_no: e.target.value })}
+                placeholder="62 812-xxxx-xxxx"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+              />
+            </div>
           </div>
-        </div>
-      )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Email Slot (Host Account)
+              </label>
+              <select
+                value={form.email_slot}
+                onChange={(e) => setForm({ ...form, email_slot: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="">-- Belum di-assign --</option>
+                {data.hostAccounts.map((h) => (
+                  <option key={h.id} value={h.account_email}>
+                    {h.account_email} ({h.live_slots_occupied}/{h.max_slot} slot)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Account Type</label>
+              <select
+                value={form.account_type}
+                onChange={(e) => {
+                  const nextType = e.target.value;
+                  const suggested = lookupPrice(nextType, form.duration_months);
+                  setForm({
+                    ...form,
+                    account_type: nextType,
+                    total_price_paid:
+                      !form.id && suggested !== null ? suggested : form.total_price_paid,
+                  });
+                }}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="Sharing">Sharing (1 slot)</option>
+                <option value="Personal">Personal (5 slot)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Duration (Months)
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={form.duration_months}
+                onChange={(e) => {
+                  const m = Math.max(1, Number(e.target.value) || 1);
+                  const suggested = lookupPrice(form.account_type, m);
+                  setForm({
+                    ...form,
+                    duration_months: m,
+                    end_date: form.start_date
+                      ? addMonthsToDate(form.start_date, m)
+                      : form.end_date,
+                    total_price_paid:
+                      !form.id && suggested !== null ? suggested : form.total_price_paid,
+                  });
+                }}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Start Date</label>
+              <input
+                type="date"
+                value={form.start_date}
+                onChange={(e) => {
+                  const s = e.target.value;
+                  setForm({
+                    ...form,
+                    start_date: s,
+                    end_date: addMonthsToDate(s, form.duration_months),
+                  });
+                }}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">End Date</label>
+              <input
+                type="date"
+                value={form.end_date}
+                onChange={(e) => setForm({ ...form, end_date: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Total Price Paid (Rp)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={form.total_price_paid}
+                onChange={(e) =>
+                  setForm({ ...form, total_price_paid: Number(e.target.value) || 0 })
+                }
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+              />
+            </div>
+            <div className="pt-4">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={form.still_in_family}
+                  onChange={(e) => setForm({ ...form, still_in_family: e.target.checked })}
+                  className="w-4 h-4 rounded border-slate-300"
+                />
+                <span className="font-semibold text-slate-800">
+                  Still in Family? (Terhitung di Slot)
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Comments</label>
+            <textarea
+              rows={2}
+              value={form.comments}
+              onChange={(e) => setForm({ ...form, comments: e.target.value })}
+              placeholder="Catatan tambahan (misal: extend 3 bulan, OUT tanggal sekian, dll)"
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+            />
+          </div>
+
+          {error && (
+            <div className="p-2.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200">
+              {error}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 font-medium cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold disabled:opacity-50 cursor-pointer"
+            >
+              {saving ? "Menyimpan..." : "Simpan Data"}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

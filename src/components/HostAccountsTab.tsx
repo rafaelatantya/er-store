@@ -1,9 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { Download, Edit2, Plus, Search, Trash2, X } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { Download, Edit2, Plus, Search, Trash2 } from "lucide-react";
+import { useStore } from "@/context/StoreContext";
+import { createIdempotencyKey, mutateApi } from "@/lib/api-client";
 import { formatIDR, todayISO } from "@/lib/format";
 import type { HostAccount } from "@/lib/types";
+import Modal from "./ui/Modal";
 
 const EMPTY_HOST = {
   id: 0,
@@ -25,50 +28,31 @@ const EMPTY_HOST = {
   notes: "",
 };
 
-export default function HostAccountsTab({
-  refreshKey,
-  onMutate,
-}: {
-  refreshKey: number;
-  onMutate: () => void;
-}) {
-  const [items, setItems] = useState<HostAccount[]>([]);
-  const [loading, setLoading] = useState(true);
+export default function HostAccountsTab() {
+  const { data, loading, refresh } = useStore();
   const [search, setSearch] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_HOST);
+  const [idempotencyKey, setIdempotencyKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch("/api/host-accounts");
-      const data = await res.json();
-      setItems(data.items || []);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData, refreshKey]);
-
-  const filtered = items.filter((h) => {
+  const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      h.account_email.toLowerCase().includes(q) ||
-      h.access_via.toLowerCase().includes(q) ||
-      h.claim_using.toLowerCase().includes(q) ||
-      h.reimburse.toLowerCase().includes(q) ||
-      h.tier_plan.toLowerCase().includes(q)
+    if (!q) return data.hostAccounts;
+    return data.hostAccounts.filter(
+      (h) =>
+        h.account_email.toLowerCase().includes(q) ||
+        h.access_via.toLowerCase().includes(q) ||
+        h.claim_using.toLowerCase().includes(q) ||
+        h.reimburse.toLowerCase().includes(q) ||
+        h.tier_plan.toLowerCase().includes(q)
     );
-  });
+  }, [data.hostAccounts, search]);
 
   function openAdd() {
     setForm({ ...EMPTY_HOST, start_date: todayISO(), authenticator_date: todayISO() });
+    setIdempotencyKey(createIdempotencyKey());
     setError("");
     setModalOpen(true);
   }
@@ -89,33 +73,32 @@ export default function HostAccountsTab({
       reimburse: h.reimburse,
       claim_using: h.claim_using,
       price: h.price,
-      manual_slot_occupied:
-        h.manual_slot_occupied === null ? "" : h.manual_slot_occupied,
+      manual_slot_occupied: h.manual_slot_occupied === null ? "" : h.manual_slot_occupied,
       max_slot: h.max_slot,
       notes: h.notes,
     });
+    setIdempotencyKey(createIdempotencyKey());
     setError("");
     setModalOpen(true);
   }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    if (saving) return;
     setSaving(true);
     setError("");
     try {
-      const method = form.id ? "PUT" : "POST";
-      const res = await fetch("/api/host-accounts", {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
-      });
-      const data = await res.json();
+      const res = await mutateApi<{ error?: string }>(
+        "/api/host-accounts",
+        form.id ? "PUT" : "POST",
+        form,
+        idempotencyKey
+      );
       if (!res.ok) {
-        setError(data.error || "Gagal menyimpan.");
+        setError(res.data.error || "Gagal menyimpan.");
       } else {
         setModalOpen(false);
-        await loadData();
-        onMutate();
+        await refresh();
       }
     } finally {
       setSaving(false);
@@ -124,9 +107,8 @@ export default function HostAccountsTab({
 
   async function handleDelete(h: HostAccount) {
     if (!confirm(`Hapus master akun ${h.account_email}?`)) return;
-    await fetch(`/api/host-accounts?id=${h.id}`, { method: "DELETE" });
-    await loadData();
-    onMutate();
+    await mutateApi(`/api/host-accounts?id=${h.id}`, "DELETE");
+    await refresh();
   }
 
   const totalOccupied = filtered.reduce((s, h) => s + (h.live_slots_occupied ?? 0), 0);
@@ -308,260 +290,219 @@ export default function HostAccountsTab({
         </div>
       </div>
 
-      {/* Add/Edit Host Account Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white">
-              <h3 className="text-base font-bold text-slate-900">
-                {form.id ? "Edit Master Akun Host" : "Tambah Akun Host Baru"}
-              </h3>
-              <button
-                onClick={() => setModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+      <Modal
+        open={modalOpen}
+        title={form.id ? "Edit Master Akun Host" : "Tambah Akun Host Baru"}
+        maxWidth="2xl"
+        onClose={() => setModalOpen(false)}
+      >
+        <form onSubmit={handleSave} className="p-6 space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Account Email (@gmail.com) *
+              </label>
+              <input
+                type="text"
+                required
+                value={form.account_email}
+                onChange={(e) => setForm({ ...form, account_email: e.target.value })}
+                placeholder="namaakun@gmail.com"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+              />
             </div>
-
-            <form onSubmit={handleSave} className="p-6 space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Account Email (@gmail.com) *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.account_email}
-                    onChange={(e) => setForm({ ...form, account_email: e.target.value })}
-                    placeholder="namaakun@gmail.com"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono focus:outline-none focus:border-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Access Via (@gmail.com / Pemegang)
-                  </label>
-                  <input
-                    type="text"
-                    value={form.access_via}
-                    onChange={(e) => setForm({ ...form, access_via: e.target.value })}
-                    placeholder="misal: akun evan / cocoaccesssatu"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Password Type
-                  </label>
-                  <select
-                    value={form.password_type}
-                    onChange={(e) => setForm({ ...form, password_type: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
-                  >
-                    <option value="Baru (Generic)">Baru (Generic)</option>
-                    <option value="Baru (User)">Baru (User)</option>
-                    <option value="Lama">Lama</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">2 FA</label>
-                  <select
-                    value={form.two_fa}
-                    onChange={(e) => setForm({ ...form, two_fa: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
-                  >
-                    <option value="Nyala (User)">Nyala (User)</option>
-                    <option value="Mati">Mati</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Authenticator Activated Date
-                  </label>
-                  <input
-                    type="text"
-                    value={form.authenticator_date}
-                    onChange={(e) =>
-                      setForm({ ...form, authenticator_date: e.target.value })
-                    }
-                    placeholder="YYYY-MM-DD atau -"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Tier/Plan
-                  </label>
-                  <select
-                    value={form.tier_plan}
-                    onChange={(e) => setForm({ ...form, tier_plan: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
-                  >
-                    <option value="PRO">PRO</option>
-                    <option value="NONE">NONE</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Duration (Months)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={form.duration_months}
-                    onChange={(e) =>
-                      setForm({ ...form, duration_months: Number(e.target.value) || 0 })
-                    }
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Start Date
-                  </label>
-                  <input
-                    type="date"
-                    value={form.start_date}
-                    onChange={(e) => setForm({ ...form, start_date: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Promo Claimed?
-                  </label>
-                  <input
-                    type="text"
-                    value={form.promo_claimed}
-                    onChange={(e) => setForm({ ...form, promo_claimed: e.target.value })}
-                    placeholder="yes / no"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Promo Expired
-                  </label>
-                  <input
-                    type="text"
-                    value={form.promo_expired}
-                    onChange={(e) => setForm({ ...form, promo_expired: e.target.value })}
-                    placeholder="-"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Reimburse
-                  </label>
-                  <select
-                    value={form.reimburse}
-                    onChange={(e) => setForm({ ...form, reimburse: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
-                  >
-                    <option value="no">no</option>
-                    <option value="not yet">not yet</option>
-                    <option value="yes (will be)">yes (will be)</option>
-                    <option value="done">done</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Claim Using
-                  </label>
-                  <input
-                    type="text"
-                    value={form.claim_using}
-                    onChange={(e) => setForm({ ...form, claim_using: e.target.value })}
-                    placeholder="gopay/shopeepay, CC, dll"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Price (Modal Akun, Rp)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={form.price}
-                    onChange={(e) =>
-                      setForm({ ...form, price: Number(e.target.value) || 0 })
-                    }
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Max Slot
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={form.max_slot}
-                    onChange={(e) =>
-                      setForm({ ...form, max_slot: Number(e.target.value) || 0 })
-                    }
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Override Slot Terisi (kosong = auto)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={form.manual_slot_occupied}
-                    onChange={(e) =>
-                      setForm({ ...form, manual_slot_occupied: e.target.value })
-                    }
-                    placeholder="Auto dari Sewa"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
-                  />
-                </div>
-              </div>
-
-              {error && (
-                <div className="p-2.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200">
-                  {error}
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 font-medium cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold disabled:opacity-50 cursor-pointer"
-                >
-                  {saving ? "Menyimpan..." : "Simpan Akun"}
-                </button>
-              </div>
-            </form>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Access Via (@gmail.com / Pemegang)
+              </label>
+              <input
+                type="text"
+                value={form.access_via}
+                onChange={(e) => setForm({ ...form, access_via: e.target.value })}
+                placeholder="misal: akun evan / cocoaccesssatu"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
+            </div>
           </div>
-        </div>
-      )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Password Type</label>
+              <select
+                value={form.password_type}
+                onChange={(e) => setForm({ ...form, password_type: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="Baru (Generic)">Baru (Generic)</option>
+                <option value="Baru (User)">Baru (User)</option>
+                <option value="Lama">Lama</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">2 FA</label>
+              <select
+                value={form.two_fa}
+                onChange={(e) => setForm({ ...form, two_fa: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="Nyala (User)">Nyala (User)</option>
+                <option value="Mati">Mati</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Authenticator Activated Date
+              </label>
+              <input
+                type="text"
+                value={form.authenticator_date}
+                onChange={(e) => setForm({ ...form, authenticator_date: e.target.value })}
+                placeholder="YYYY-MM-DD atau -"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Tier/Plan</label>
+              <select
+                value={form.tier_plan}
+                onChange={(e) => setForm({ ...form, tier_plan: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="PRO">PRO</option>
+                <option value="NONE">NONE</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Duration (Months)</label>
+              <input
+                type="number"
+                min={0}
+                value={form.duration_months}
+                onChange={(e) =>
+                  setForm({ ...form, duration_months: Number(e.target.value) || 0 })
+                }
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Start Date</label>
+              <input
+                type="date"
+                value={form.start_date}
+                onChange={(e) => setForm({ ...form, start_date: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Promo Claimed?</label>
+              <input
+                type="text"
+                value={form.promo_claimed}
+                onChange={(e) => setForm({ ...form, promo_claimed: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Promo Expired</label>
+              <input
+                type="text"
+                value={form.promo_expired}
+                onChange={(e) => setForm({ ...form, promo_expired: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Reimburse</label>
+              <select
+                value={form.reimburse}
+                onChange={(e) => setForm({ ...form, reimburse: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="no">no</option>
+                <option value="not yet">not yet</option>
+                <option value="yes (will be)">yes (will be)</option>
+                <option value="done">done</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Claim Using</label>
+              <input
+                type="text"
+                value={form.claim_using}
+                onChange={(e) => setForm({ ...form, claim_using: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Price (Modal Akun, Rp)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={form.price}
+                onChange={(e) => setForm({ ...form, price: Number(e.target.value) || 0 })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Max Slot</label>
+              <input
+                type="number"
+                min={0}
+                value={form.max_slot}
+                onChange={(e) => setForm({ ...form, max_slot: Number(e.target.value) || 0 })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Override Slot Terisi (kosong = auto)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={form.manual_slot_occupied}
+                onChange={(e) => setForm({ ...form, manual_slot_occupied: e.target.value })}
+                placeholder="Auto dari Sewa"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+              />
+            </div>
+          </div>
+
+          {error && (
+            <div className="p-2.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200">
+              {error}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold disabled:opacity-50 cursor-pointer"
+            >
+              {saving ? "Menyimpan..." : "Simpan Akun"}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }
