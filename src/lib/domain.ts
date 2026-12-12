@@ -1,5 +1,5 @@
 import { computeDaysLeft } from "./format";
-import type { CashflowEntry, Expense, HostAccount, Subscription } from "./types";
+import type { AccountMethod, CashflowEntry, Expense, HostAccount, Subscription } from "./types";
 
 /**
  * Pure domain calculation helpers shared between server & client.
@@ -42,6 +42,22 @@ export function enrichSubscription(row: Record<string, unknown>): Subscription {
     days_left: daysLeft,
     computed_status: computedStatus,
     slots_used: slotsUsed,
+  };
+}
+
+export function normalizeAccountMethod(row: Record<string, unknown>): AccountMethod {
+  return {
+    id: Number(row.id),
+    name: String(row.name ?? ""),
+    duration_months: Number(row.duration_months ?? 12),
+    ai_model_access: String(row.ai_model_access ?? ""),
+    notes: String(row.notes ?? ""),
+    badge_color: String(row.badge_color ?? "sky"),
+    is_active: row.is_active === undefined ? true : Boolean(row.is_active),
+    created_by: String(row.created_by ?? ""),
+    updated_by: String(row.updated_by ?? ""),
+    created_at: String(row.created_at ?? ""),
+    updated_at: String(row.updated_at ?? ""),
   };
 }
 
@@ -97,6 +113,7 @@ export function computeHostAccountsWithSlots(
       promo_expired: String(h.promo_expired ?? ""),
       start_date: String(h.start_date ?? ""),
       tier_plan: String(h.tier_plan ?? ""),
+      account_method: String(h.account_method ?? ""),
       duration_months: Number(h.duration_months ?? 0),
       access_via: String(h.access_via ?? ""),
       reimburse: String(h.reimburse ?? ""),

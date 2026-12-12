@@ -1,3 +1,27 @@
+export const SEED_ACCOUNT_METHODS = [
+  {
+    name: "JIO",
+    duration_months: 18,
+    ai_model_access: "Terbatas (beberapa model AI tidak bisa diakses)",
+    notes: "Durasi panjang 18 bulan sejak aktivasi, namun beberapa model AI tidak dapat diakses.",
+    badge_color: "amber",
+  },
+  {
+    name: "Pixel",
+    duration_months: 12,
+    ai_model_access: "Semua Model AI",
+    notes: "Durasi 12 bulan sejak aktivasi, akses penuh ke semua model AI.",
+    badge_color: "emerald",
+  },
+  {
+    name: "Xiaomi",
+    duration_months: 3,
+    ai_model_access: "Semua Model AI",
+    notes: "Durasi 3 bulan sejak aktivasi.",
+    badge_color: "sky",
+  },
+];
+
 export const SEED_PRICE_LIST = [
   { account_type: "Sharing", duration_months: 1, price: 15000 },
   { account_type: "Sharing", duration_months: 3, price: 42000 },

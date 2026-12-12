@@ -3,10 +3,12 @@ import {
   computeCashflowLedger,
   computeHostAccountsWithSlots,
   enrichSubscription,
+  normalizeAccountMethod,
   normalizeExpense,
   REVENUE_CUTOFF_DATE,
 } from "./domain";
 import {
+  SEED_ACCOUNT_METHODS,
   SEED_CASHFLOW,
   SEED_EXPENSES,
   SEED_HOST_ACCOUNTS,
@@ -15,6 +17,7 @@ import {
   SEED_SUBSCRIPTIONS_CURRENT,
 } from "./seed-data";
 import type {
+  AccountMethod,
   AuditLogEntry,
   CashflowEntry,
   Expense,
@@ -72,6 +75,7 @@ const SCHEMA_STATEMENTS = [
     promo_expired TEXT NOT NULL DEFAULT '',
     start_date TEXT NOT NULL DEFAULT '',
     tier_plan TEXT NOT NULL DEFAULT 'PRO',
+    account_method TEXT NOT NULL DEFAULT '',
     duration_months INTEGER NOT NULL DEFAULT 12,
     access_via TEXT NOT NULL DEFAULT '',
     reimburse TEXT NOT NULL DEFAULT 'no',
@@ -153,6 +157,19 @@ const SCHEMA_STATEMENTS = [
     entity_id TEXT NOT NULL DEFAULT '',
     summary TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS account_methods (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL,
+    duration_months INTEGER NOT NULL DEFAULT 12,
+    ai_model_access TEXT NOT NULL DEFAULT 'Semua Model AI',
+    notes TEXT NOT NULL DEFAULT '',
+    badge_color TEXT NOT NULL DEFAULT 'sky',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL DEFAULT 'system',
+    updated_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
   `CREATE TABLE IF NOT EXISTS idempotency_keys (
     key TEXT PRIMARY KEY,
@@ -266,6 +283,28 @@ async function ensureInitialized(db: DbClient): Promise<void> {
     await db.run(sql);
   }
 
+  // Safely migrate existing databases that don't have host_accounts.account_method yet
+  try {
+    await db.run("ALTER TABLE host_accounts ADD COLUMN account_method TEXT NOT NULL DEFAULT ''");
+  } catch {
+    // Column already exists
+  }
+  await db.run("CREATE INDEX IF NOT EXISTS idx_hosts_method ON host_accounts(account_method)");
+
+  const methodCount = Number(
+    (await db.first<{ c: number }>("SELECT COUNT(*) as c FROM account_methods"))?.c ?? 0
+  );
+  if (methodCount === 0) {
+    for (const m of SEED_ACCOUNT_METHODS) {
+      await db.run(
+        `INSERT OR IGNORE INTO account_methods (
+          name, duration_months, ai_model_access, notes, badge_color, created_by, updated_by
+        ) VALUES (?, ?, ?, ?, ?, 'rico', 'rico')`,
+        [m.name, m.duration_months, m.ai_model_access, m.notes, m.badge_color]
+      );
+    }
+  }
+
   const userCount = Number(
     (await db.first<{ c: number }>("SELECT COUNT(*) as c FROM users"))?.c ?? 0
   );
@@ -301,13 +340,19 @@ async function ensureInitialized(db: DbClient): Promise<void> {
   );
   if (hostCount === 0) {
     for (const h of SEED_HOST_ACCOUNTS) {
+      const inferredMethod =
+        h.claim_using.toLowerCase().includes("jio") || h.duration_months === 18
+          ? "JIO"
+          : h.tier_plan === "PRO" && h.duration_months === 12
+            ? "Pixel"
+            : "";
       await db.run(
         `INSERT OR IGNORE INTO host_accounts (
           account_email, password_type, two_fa, authenticator_date,
-          promo_claimed, promo_expired, start_date, tier_plan,
+          promo_claimed, promo_expired, start_date, tier_plan, account_method,
           duration_months, access_via, reimburse, claim_using,
           price, manual_slot_occupied, max_slot, notes, created_by, updated_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'rico', 'rico')`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'rico', 'rico')`,
         [
           h.account_email,
           h.password_type,
@@ -317,6 +362,7 @@ async function ensureInitialized(db: DbClient): Promise<void> {
           h.promo_expired,
           h.start_date,
           h.tier_plan,
+          inferredMethod,
           h.duration_months,
           h.access_via,
           h.reimburse,
@@ -328,6 +374,16 @@ async function ensureInitialized(db: DbClient): Promise<void> {
         ]
       );
     }
+  } else {
+    // Backfill existing host accounts that don't have account_method assigned yet
+    await db.run(
+      `UPDATE host_accounts SET account_method = 'JIO'
+       WHERE account_method = '' AND (LOWER(claim_using) LIKE '%jio%' OR duration_months = 18)`
+    );
+    await db.run(
+      `UPDATE host_accounts SET account_method = 'Pixel'
+       WHERE account_method = '' AND tier_plan = 'PRO' AND duration_months = 12`
+    );
   }
 
   const subCount = Number(
@@ -453,6 +509,7 @@ export async function getBootstrapPayload(): Promise<{
   subscriptions: Subscription[];
   archiveSubscriptions: Subscription[];
   hostAccounts: HostAccount[];
+  accountMethods: AccountMethod[];
   expenses: Expense[];
   cashflow: {
     entries: CashflowEntry[];
@@ -468,6 +525,7 @@ export async function getBootstrapPayload(): Promise<{
     rawSubs,
     rawArchive,
     rawHosts,
+    rawMethods,
     rawExpenses,
     rawCashflow,
     rawPrices,
@@ -476,6 +534,7 @@ export async function getBootstrapPayload(): Promise<{
     { sql: "SELECT * FROM subscriptions WHERE is_archive = 0 ORDER BY id ASC" },
     { sql: "SELECT * FROM subscriptions WHERE is_archive = 1 ORDER BY id ASC" },
     { sql: "SELECT * FROM host_accounts ORDER BY id ASC" },
+    { sql: "SELECT * FROM account_methods ORDER BY id ASC" },
     { sql: "SELECT * FROM expenses ORDER BY id ASC" },
     { sql: "SELECT * FROM cashflow ORDER BY id ASC" },
     { sql: "SELECT * FROM price_list ORDER BY account_type DESC, duration_months ASC" },
@@ -485,6 +544,7 @@ export async function getBootstrapPayload(): Promise<{
   const subscriptions = rawSubs.map(enrichSubscription);
   const archiveSubscriptions = rawArchive.map(enrichSubscription);
   const hostAccounts = computeHostAccountsWithSlots(rawHosts, subscriptions);
+  const accountMethods = rawMethods.map(normalizeAccountMethod);
   const expenses = rawExpenses.map(normalizeExpense);
 
   const expensesTotal = expenses.reduce((s, e) => s + e.total_price, 0);
@@ -502,6 +562,7 @@ export async function getBootstrapPayload(): Promise<{
     subscriptions,
     archiveSubscriptions,
     hostAccounts,
+    accountMethods,
     expenses,
     cashflow,
     priceList: rawPrices as unknown as PriceListItem[],

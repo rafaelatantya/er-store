@@ -6,9 +6,24 @@ export interface AdminUser {
   created_at: string;
 }
 
+export interface AccountMethod {
+  id: number;
+  name: string;
+  duration_months: number;
+  ai_model_access: string;
+  notes: string;
+  badge_color: string;
+  is_active: boolean;
+  created_by: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface HostAccount {
   id: number;
   account_email: string;
+  account_method: string;
   password_type: string;
   two_fa: string;
   authenticator_date: string;

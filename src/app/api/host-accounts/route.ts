@@ -49,10 +49,10 @@ export async function POST(request: Request) {
       const result = await db.run(
         `INSERT INTO host_accounts (
           account_email, password_type, two_fa, authenticator_date,
-          promo_claimed, promo_expired, start_date, tier_plan,
+          promo_claimed, promo_expired, start_date, tier_plan, account_method,
           duration_months, access_via, reimburse, claim_using,
           price, manual_slot_occupied, max_slot, notes, created_by, updated_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           accountEmail,
           String(body.password_type ?? "").trim(),
@@ -62,6 +62,7 @@ export async function POST(request: Request) {
           String(body.promo_expired ?? "").trim(),
           String(body.start_date ?? "").trim(),
           String(body.tier_plan ?? "PRO").trim(),
+          String(body.account_method ?? "").trim(),
           Number(body.duration_months) || 12,
           String(body.access_via ?? "").trim(),
           String(body.reimburse ?? "no").trim(),
@@ -130,7 +131,7 @@ export async function PUT(request: Request) {
     await db.run(
       `UPDATE host_accounts SET
         account_email = ?, password_type = ?, two_fa = ?, authenticator_date = ?,
-        promo_claimed = ?, promo_expired = ?, start_date = ?, tier_plan = ?,
+        promo_claimed = ?, promo_expired = ?, start_date = ?, tier_plan = ?, account_method = ?,
         duration_months = ?, access_via = ?, reimburse = ?, claim_using = ?,
         price = ?, manual_slot_occupied = ?, max_slot = ?, notes = ?,
         updated_by = ?, updated_at = datetime('now')
@@ -144,6 +145,7 @@ export async function PUT(request: Request) {
         body.promo_expired !== undefined ? String(body.promo_expired).trim() : String(existing.promo_expired),
         body.start_date !== undefined ? String(body.start_date).trim() : String(existing.start_date),
         body.tier_plan !== undefined ? String(body.tier_plan).trim() : String(existing.tier_plan),
+        body.account_method !== undefined ? String(body.account_method).trim() : String(existing.account_method ?? ""),
         body.duration_months !== undefined ? Number(body.duration_months) || 0 : Number(existing.duration_months),
         body.access_via !== undefined ? String(body.access_via).trim() : String(existing.access_via),
         body.reimburse !== undefined ? String(body.reimburse).trim() : String(existing.reimburse),

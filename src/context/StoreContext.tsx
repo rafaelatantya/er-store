@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { notifyUnauthorized } from "@/lib/api-client";
 import type {
+  AccountMethod,
   AuditLogEntry,
   CashflowEntry,
   Expense,
@@ -15,6 +16,7 @@ export interface BootstrapData {
   subscriptions: Subscription[];
   archiveSubscriptions: Subscription[];
   hostAccounts: HostAccount[];
+  accountMethods: AccountMethod[];
   expenses: Expense[];
   cashflow: {
     entries: CashflowEntry[];
@@ -37,6 +39,7 @@ const EMPTY_DATA: BootstrapData = {
   subscriptions: [],
   archiveSubscriptions: [],
   hostAccounts: [],
+  accountMethods: [],
   expenses: [],
   cashflow: {
     entries: [],
